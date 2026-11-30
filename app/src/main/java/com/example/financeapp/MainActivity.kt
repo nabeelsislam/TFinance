@@ -120,6 +120,11 @@ class MainActivity : ComponentActivity() {
 
 
 
+                // Tracks whether the Nearby Banks screen is open.
+                var isNearbyBanksOpen by remember {
+                    mutableStateOf(false)
+                }
+
                 // NAVIGATION: these if/else if branches choose exactly one screen.
                 // The login state takes priority; the remaining Boolean flags tell
                 // the activity which screen to display after login.
@@ -223,6 +228,13 @@ class MainActivity : ComponentActivity() {
                             isTransferOpen = false
                         }
                     )
+                } else if (isNearbyBanksOpen) {
+
+                    NearbyBanksScreen(
+                        onBack = {
+                            isNearbyBanksOpen = false
+                        }
+                    )
                 }else {
 
                     // Display the Home screen.
@@ -247,6 +259,7 @@ class MainActivity : ComponentActivity() {
                             isTransferOpen = false
                             isTransactionsOpen = false
                             isBudgetAnalyticsOpen = false
+                            isNearbyBanksOpen = false
                         },
 
                         onSettingsClick = {
@@ -266,6 +279,9 @@ class MainActivity : ComponentActivity() {
                         },
                         onBudgetAnalyticsClick = {
                             isBudgetAnalyticsOpen = true
+                        },
+                        onNearbyBanksClick = {
+                            isNearbyBanksOpen = true
                         }
                     )
                 }
@@ -570,7 +586,8 @@ fun HomeScreen(
     onAccountsClick: () -> Unit = {},
     onTransferClick: () -> Unit = {},
     onTransactionsClick: () -> Unit = {},
-    onBudgetAnalyticsClick: () -> Unit = {}
+    onBudgetAnalyticsClick: () -> Unit = {},
+    onNearbyBanksClick: () -> Unit = {}
 ) {
 
 
@@ -679,6 +696,16 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            // Nearby Banks & ATMs button.
+            Button(
+                onClick = onNearbyBanksClick,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Nearby Banks & ATMs")
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             // Settings button.
             Button(
                 onClick = onSettingsClick,
@@ -691,3 +718,4 @@ fun HomeScreen(
         }
     }
 }
+
