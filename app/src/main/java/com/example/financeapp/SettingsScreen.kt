@@ -51,7 +51,10 @@ fun SettingsScreen(
     selectedCurrency: String,
 
     //Callback invoked when the currency changes.
-    onCurrencyChange: (String) -> Unit
+    onCurrencyChange: (String) -> Unit,
+
+    // Callback invoked when Change Password is clicked.
+    onChangePasswordClick: () -> Unit
 ) {
 
 
@@ -186,11 +189,15 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.titleMedium
             )
 
-            // Placeholder for a future Change Password feature.
-            Text(
-                text = "Change Password",
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+            // Change Password button.
+            Button(
+                onClick = onChangePasswordClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            ) {
+                Text("Change Password")
+            }
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 16.dp)

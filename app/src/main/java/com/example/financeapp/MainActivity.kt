@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -180,6 +181,33 @@ class MainActivity : ComponentActivity() {
                         // Updating this state does not exchange funds or alter account records.
                         onCurrencyChange = { newCurrency ->
                             selectedCurrency = newCurrency
+                        },
+
+                        onChangePasswordClick = {
+                            val currentUserEmail = FirebaseAuth.getInstance().currentUser?.email
+                            if (!currentUserEmail.isNullOrEmpty()) {
+                                FirebaseAuth.getInstance().sendPasswordResetEmail(currentUserEmail)
+                                    .addOnSuccessListener {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "Password reset email sent to $currentUserEmail",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                    .addOnFailureListener { e ->
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "Failed to send reset email: ${e.message}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                            } else {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "No email found for current user",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     )
 
@@ -297,126 +325,83 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-// LOGIN SCREEN: authenticates with Firebase Auth, then retrieves the
-// linked Users document ID from Firestore. No exchange rates are needed here.
 fun LoginScreen(
     onLoginClick: (String, String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var isSignUpMode by remember { mutableStateOf(false) }
 
-    // Text fields hold Compose state; typing into them updates the value
-    // that is displayed. These are UI values, not database fields.
-    var email by remember {
-        mutableStateOf("")
-    }
-
-    var password by remember {
-        mutableStateOf("")
-    }
-
-    var errorMessage by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var isLoading by remember {
-        mutableStateOf(false)
-    }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isLoading by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
-
-    // Firebase instances.
-    val auth = remember {
-        FirebaseAuth.getInstance()
-    }
-
-    val db = remember {
-        FirebaseFirestore.getInstance()
-    }
+    val auth = remember { FirebaseAuth.getInstance() }
+    val db = remember { FirebaseFirestore.getInstance() }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text("GreenStack - Login")
+                    Text(if (isSignUpMode) "GreenStack - Sign Up" else "GreenStack - Login")
                 },
-
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor =
-                        MaterialTheme.colorScheme.primaryContainer,
-
-                    titleContentColor =
-                        MaterialTheme.colorScheme.onPrimaryContainer
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             )
         },
-
         modifier = modifier.fillMaxSize()
-
     ) { innerPadding ->
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(24.dp),
-
             horizontalAlignment = Alignment.CenterHorizontally,
-
             verticalArrangement = Arrangement.Center
         ) {
-
             Text(
-                text = "Welcome Back",
+                text = if (isSignUpMode) "Create Account" else "Welcome Back",
                 style = MaterialTheme.typography.headlineMedium
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Email input.
+            if (isSignUpMode) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; errorMessage = null },
+                    label = { Text("Full Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             OutlinedTextField(
                 value = email,
-
-                onValueChange = {
-                    email = it
-                    errorMessage = null
-                },
-
-                label = {
-                    Text("Email")
-                },
-
+                onValueChange = { email = it; errorMessage = null },
+                label = { Text("Email") },
                 singleLine = true,
-
                 modifier = Modifier.fillMaxWidth()
             )
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Password input.
             OutlinedTextField(
                 value = password,
-
-                onValueChange = {
-                    password = it
-                    errorMessage = null
-                },
-
-                label = {
-                    Text("Password")
-                },
-
+                onValueChange = { password = it; errorMessage = null },
+                label = { Text("Password") },
                 singleLine = true,
-
                 visualTransformation = PasswordVisualTransformation(),
-
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Display login errors.
             if (errorMessage != null) {
-
                 Spacer(modifier = Modifier.height(12.dp))
-
                 Text(
                     text = errorMessage!!,
                     color = MaterialTheme.colorScheme.error,
@@ -427,141 +412,142 @@ fun LoginScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             if (isLoading) {
-
                 CircularProgressIndicator()
-
             } else {
-
                 Button(
                     onClick = {
-
                         val inputEmail = email.trim()
+                        val inputPassword = password.trim()
+                        val inputName = name.trim()
 
-                        // Validate input.
-                        if (inputEmail.isEmpty() || password.isEmpty()) {
+                        if (inputEmail.isEmpty() || inputPassword.isEmpty() || (isSignUpMode && inputName.isEmpty())) {
+                            errorMessage = "Please fill in all fields"
+                            return@Button
+                        }
 
-                            errorMessage =
-                                "Please enter both email and password"
-
+                        if (isSignUpMode && inputPassword.length < 6) {
+                            errorMessage = "Password must be at least 6 characters"
                             return@Button
                         }
 
                         isLoading = true
                         errorMessage = null
 
-                        // Authenticate using Firebase.
-                        // This asynchronous operation authenticates the user first.
-                        // Success and failure listeners run later when Firebase responds.
-                        auth.signInWithEmailAndPassword(
-                            inputEmail,
-                            password
-                        )
-                            .addOnSuccessListener { result ->
+                        if (isSignUpMode) {
+                            auth.createUserWithEmailAndPassword(inputEmail, inputPassword)
+                                .addOnSuccessListener { result ->
+                                    val uid = result.user?.uid
+                                    if (uid == null) {
+                                        isLoading = false
+                                        errorMessage = "Unable to create user"
+                                        auth.signOut()
+                                        return@addOnSuccessListener
+                                    }
 
-                                val uid = result.user?.uid
+                                    // Use the unique Firebase Authentication UID for new profiles.
+                                    // Existing users retain their original Users document IDs.
+                                    val userId = uid
 
-                                if (uid == null) {
+                                    // Both collections store the same identity information.
+                                    // Passwords are managed by Firebase Authentication, not Firestore.
+                                    val userMap = hashMapOf(
+                                        "auth_uid" to uid,
+                                        "user_id" to userId,
+                                        "name" to inputName
+                                    )
 
-                                    isLoading = false
+                                    val loginRef = db.collection("login").document(uid)
+                                    val userRef = db.collection("Users").document(userId)
 
-                                    errorMessage =
-                                        "Unable to identify user"
+                                    // A batch commits both Firestore writes together or neither.
+                                    // The security rules check that these two profiles match.
+                                    val batch = db.batch()
+                                    batch.set(loginRef, userMap)
+                                    batch.set(userRef, userMap)
 
-                                    auth.signOut()
-
-                                } else {
-
-                                    // Find the user's login document.
-                                    // Use the verified authentication UID to find the corresponding
-                                    // login document. This links the authenticated person to the app data.
-                                    db.collection("login")
-                                        .whereEqualTo("auth_uid", uid)
-                                        .limit(1)
-                                        .get()
-                                        .addOnSuccessListener loginLookup@{ documents ->
-
+                                    batch.commit()
+                                        .addOnSuccessListener {
                                             isLoading = false
+                                            Toast.makeText(
+                                                context,
+                                                "Account created successfully!",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
 
-                                            if (!documents.isEmpty) {
-
-                                                val document =
-                                                    documents.documents[0]
-
-                                                // Linked Users document ID.
-                                                val documentId = document.getString("user_id").orEmpty()
-
-                                                if (documentId.isBlank()) {
-                                                    errorMessage = "Missing user_id in login document"
-                                                    auth.signOut()
-                                                    return@loginLookup
-                                                }
-
-                                                // User's display name.
-                                                val displayName =
-                                                    document.getString("name")
-                                                        ?: documentId
-
-                                                Log.d(
-                                                    "Firebase",
-                                                    "Logged in as: $displayName"
-                                                )
-
-                                                Toast.makeText(
-                                                    context,
-                                                    "Welcome $displayName!",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-
-                                                // Send the linked user ID, display name, and login document ID to MainActivity.
-                                                onLoginClick(
-                                                    documentId,
-                                                    displayName,
-                                                    document.id
-                                                )
-
-                                            } else {
-
-                                                errorMessage =
-                                                    "User not found in database"
-
-                                                auth.signOut()
-                                            }
+                                            // Open Home only after both profile documents are saved.
+                                            onLoginClick(userId, inputName, loginRef.id)
                                         }
-                                        .addOnFailureListener { exception ->
-
+                                        .addOnFailureListener { e ->
                                             isLoading = false
+                                            errorMessage = "Failed to save user profile: ${e.message}"
 
-                                            errorMessage =
-                                                "Firestore: ${exception.message}"
-
-                                            Log.e(
-                                                "Firebase",
-                                                "Firestore error",
-                                                exception
-                                            )
-
+                                            // Signing out does not delete the Auth user. A failed
+                                            // profile setup may require recovery before signing in.
                                             auth.signOut()
                                         }
                                 }
-                            }
-                            .addOnFailureListener { exception ->
-
-                                isLoading = false
-
-                                errorMessage = "Authentication: ${exception.localizedMessage ?: "Unknown login error"}"
-
-                                Log.e(
-                                    "Firebase",
-                                    "Login failed",
-                                    exception
-                                )
-                            }
+                                .addOnFailureListener { e ->
+                                    isLoading = false
+                                    errorMessage = e.localizedMessage ?: "Sign up failed"
+                                }
+                        } else {
+                            auth.signInWithEmailAndPassword(inputEmail, inputPassword)
+                                .addOnSuccessListener { result ->
+                                    val uid = result.user?.uid
+                                    if (uid == null) {
+                                        isLoading = false
+                                        errorMessage = "Unable to identify user"
+                                        auth.signOut()
+                                    } else {
+                                        db.collection("login")
+                                            .whereEqualTo("auth_uid", uid)
+                                            .limit(1)
+                                            .get()
+                                            .addOnSuccessListener loginLookup@{ documents ->
+                                                isLoading = false
+                                                if (!documents.isEmpty) {
+                                                    val document = documents.documents[0]
+                                                    val documentId = document.getString("user_id").orEmpty()
+                                                    if (documentId.isBlank()) {
+                                                        errorMessage = "Missing user_id in login document"
+                                                        auth.signOut()
+                                                        return@loginLookup
+                                                    }
+                                                    val displayName = document.getString("name") ?: documentId
+                                                    Toast.makeText(context, "Welcome $displayName!", Toast.LENGTH_SHORT).show()
+                                                    onLoginClick(documentId, displayName, document.id)
+                                                } else {
+                                                    errorMessage = "User not found in database"
+                                                    auth.signOut()
+                                                }
+                                            }
+                                            .addOnFailureListener { exception ->
+                                                isLoading = false
+                                                errorMessage = "Firestore: ${exception.message}"
+                                                auth.signOut()
+                                            }
+                                    }
+                                }
+                                .addOnFailureListener { exception ->
+                                    isLoading = false
+                                    errorMessage = "Authentication: ${exception.localizedMessage ?: "Unknown login error"}"
+                                }
+                        }
                     },
-
                     modifier = Modifier.fillMaxWidth()
-
                 ) {
-                    Text("Login")
+                    Text(if (isSignUpMode) "Sign Up" else "Login")
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                TextButton(
+                    onClick = {
+                        isSignUpMode = !isSignUpMode
+                        errorMessage = null
+                    }
+                ) {
+                    Text(if (isSignUpMode) "Already have an account? Login" else "Don't have an account? Sign up")
                 }
             }
         }
