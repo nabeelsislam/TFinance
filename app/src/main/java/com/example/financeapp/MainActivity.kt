@@ -428,23 +428,45 @@ fun LoginScreen(
                                         return@addOnSuccessListener
                                     }
 
-                                    val userId = "USER" + (1000..9999).random()
+                                    // Use the unique Firebase Authentication UID for new profiles.
+                                    // Existing users retain their original Users document IDs.
+                                    val userId = uid
+
+                                    // Both collections store the same identity information.
+                                    // Passwords are managed by Firebase Authentication, not Firestore.
                                     val userMap = hashMapOf(
                                         "auth_uid" to uid,
                                         "user_id" to userId,
                                         "name" to inputName
                                     )
 
-                                    db.collection("login")
-                                        .add(userMap)
-                                        .addOnSuccessListener { docRef ->
+                                    val loginRef = db.collection("login").document(uid)
+                                    val userRef = db.collection("Users").document(userId)
+
+                                    // A batch commits both Firestore writes together or neither.
+                                    // The security rules check that these two profiles match.
+                                    val batch = db.batch()
+                                    batch.set(loginRef, userMap)
+                                    batch.set(userRef, userMap)
+
+                                    batch.commit()
+                                        .addOnSuccessListener {
                                             isLoading = false
-                                            Toast.makeText(context, "Account created successfully!", Toast.LENGTH_SHORT).show()
-                                            onLoginClick(userId, inputName, docRef.id)
+                                            Toast.makeText(
+                                                context,
+                                                "Account created successfully!",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+
+                                            // Open Home only after both profile documents are saved.
+                                            onLoginClick(userId, inputName, loginRef.id)
                                         }
                                         .addOnFailureListener { e ->
                                             isLoading = false
                                             errorMessage = "Failed to save user profile: ${e.message}"
+
+                                            // Signing out does not delete the Auth user. A failed
+                                            // profile setup may require recovery before signing in.
                                             auth.signOut()
                                         }
                                 }
