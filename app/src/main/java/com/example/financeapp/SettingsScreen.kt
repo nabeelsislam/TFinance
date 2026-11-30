@@ -209,7 +209,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
             ) {
-                Text("About TFinance")
+                Text("About Greenstack")
             }
 
             // Returns to the Home screen.

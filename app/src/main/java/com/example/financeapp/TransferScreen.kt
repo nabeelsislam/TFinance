@@ -248,7 +248,7 @@ fun TransferScreen(
 
             // Display the account records read from Firestore.
             for (account in loadedAccounts) {
-                Text(text = "${account.name} (${account.id})")
+                Text(text = "${account.name}")
                 Text(text = "Type: ${account.type}")
 
                 // Display-only value; we'll format it as currency later.
@@ -261,13 +261,16 @@ fun TransferScreen(
 
             // TRANSFER FROM: SOURCE ACCOUNT
 
-            // Credit-card transfers need separate rules, so for now
-            // only Checking and Savings can be used as sources.
+            // Only cash accounts can SEND money. A credit card can receive a
+            // payment, but it cannot be used as a source for a cash transfer.
+            // The existing database transaction supports USD only, so the
+            // dropdown also restricts the source to USD accounts.
             val sourceAccounts = mutableListOf<Account>()
             for (account in loadedAccounts) {
-                val isChecking = account.type.equals("Checking", ignoreCase = true)
-                val isSavings = account.type.equals("Savings", ignoreCase = true)
-                if (isChecking || isSavings) {
+                val isCashAccount = isCashTransferAccount(account.type)
+                val isUsd = account.currency.equals("USD", ignoreCase = true)
+
+                if (isCashAccount && isUsd) {
                     sourceAccounts.add(account)
                 }
             }
@@ -311,24 +314,35 @@ fun TransferScreen(
 
 
             // TRANSFER TO: DESTINATION ACCOUNT
-            // Eligible destinations must be different accounts,
-            // have the same currency, and be Checking or Savings.
-            // No destination can be chosen until a source is selected.
+            // A destination can be Checking, Savings, or a Credit Card.
+            // Loop over ALL loaded accounts, not sourceAccounts: that list
+            // deliberately excludes credit cards.
+            // The destination must be a different account in the same currency.
             val destinationAccounts = mutableListOf<Account>()
             if (selectedSource != null) {
-                for (account in sourceAccounts) {
+                for (account in loadedAccounts) {
                     val differentAccount = account.id != selectedSource.id
                     val sameCurrency = account.currency.equals(
                         selectedSource.currency,
                         ignoreCase = true
                     )
-                    if (differentAccount && sameCurrency) {
+
+                    val isCashAccount = isCashTransferAccount(account.type)
+                    val isCreditCard = isCreditPaymentAccount(account.type)
+                    val allowedDestination = isCashAccount || isCreditCard
+
+                    // All three requirements must be satisfied.
+                    if (differentAccount && sameCurrency && allowedDestination) {
                         destinationAccounts.add(account)
                     }
                 }
             }
 
             val selectedDestination = findTransferAccount(destinationAccounts, toAccountId)
+
+            // This flag is used for the UI labels only. The transaction below
+            // checks the actual destination type again using fresh Firestore data.
+            val isCreditPayment = isCreditPaymentAccount(selectedDestination?.type)
 
             Spacer(modifier = Modifier.height(24.dp))
             Text(
@@ -370,11 +384,29 @@ fun TransferScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Let the user enter the amount to transfer.
+            // Explain the payment when a credit card is selected. This is the
+            // last loaded balance; Firestore rechecks the debt at submission.
+            if (isCreditPayment && selectedDestination != null) {
+                val balance = selectedDestination.balance
+                if (balance.isFinite() && balance < 0.0) {
+                    val outstanding = BigDecimal.valueOf(balance).abs()
+                    Text(
+                        text = "Outstanding balance: ${outstanding.toPlainString()} ${selectedDestination.currency}"
+                    )
+                    Text("Payments reduce your credit card debt.")
+                } else {
+                    Text("No outstanding debt shown. The balance will be checked before payment.")
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // Let the user enter the amount to transfer or pay.
             OutlinedTextField(
                 value = transferAmount,
                 onValueChange = { transferAmount = it },
-                label = { Text("Transfer Amount") },
+                label = {
+                    Text(if (isCreditPayment) "Payment Amount (USD)" else "Transfer Amount (USD)")
+                },
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Decimal
                 ),
@@ -458,17 +490,19 @@ fun TransferScreen(
                                     "One or both accounts no longer exist."
                                 }
 
-                                // Check that both accounts are eligible.
+                                // Validate account types using the latest database values.
+                                // Do not trust only the dropdown restrictions, because
+                                // account data could have changed since the screen loaded.
                                 val fromType = fromDoc.getString("account_type")
                                 val toType = toDoc.getString("account_type")
 
-                                val validTypes = listOf("Checking", "Savings")
+                                val validSource = isCashTransferAccount(fromType)
+                                val payingCreditCard = isCreditPaymentAccount(toType)
+                                val validDestination =
+                                    isCashTransferAccount(toType) || payingCreditCard
 
-                                require(
-                                    validTypes.any { it.equals(fromType, true) } &&
-                                            validTypes.any { it.equals(toType, true) }
-                                ) {
-                                    "Only Checking and Savings transfers are supported."
+                                require(validSource && validDestination) {
+                                    "Use Checking or Savings to transfer to Checking, Savings, or Credit Card."
                                 }
 
                                 // Make sure currencies match.
@@ -508,7 +542,26 @@ fun TransferScreen(
                                     "Insufficient funds."
                                 }
 
-                                // Calculate the new balances.
+                                // Our database represents credit card debt as a negative
+                                // balance (for example, -938.12). A payment adds to that
+                                // balance and moves it toward zero.
+                                if (payingCreditCard) {
+                                    require(toBalance < BigDecimal.ZERO) {
+                                        "This credit card has no outstanding balance to pay."
+                                    }
+
+                                    // abs() removes the minus sign to get the amount owed.
+                                    val outstandingBalance = toBalance.abs()
+
+                                    // Do not let a payment create a positive credit balance.
+                                    // An exact payment of the outstanding debt is allowed.
+                                    require(amount <= outstandingBalance) {
+                                        "Payment cannot exceed the outstanding credit card balance."
+                                    }
+                                }
+
+                                // The same arithmetic works for both ordinary transfers
+                                // and payments. For example, -938.12 + 200 = -738.12.
                                 val newFromBalance = fromBalance - amount
                                 val newToBalance = toBalance + amount
 
@@ -525,11 +578,17 @@ fun TransferScreen(
                                     newToBalance.toDouble()
                                 )
 
-                                null
+                                // Return the validated transaction type. The success
+                                // callback runs only after Firestore commits both writes.
+                                payingCreditCard
                             }
-                                .addOnSuccessListener {
+                                .addOnSuccessListener { paidCreditCard ->
                                     isTransferring = false
-                                    transferMessage = "Transfer completed successfully!"
+                                    transferMessage = if (paidCreditCard == true) {
+                                        "Credit card payment completed successfully!"
+                                    } else {
+                                        "Transfer completed successfully!"
+                                    }
 
                                     // Clear inputs.
                                     transferAmount = ""
@@ -550,7 +609,15 @@ fun TransferScreen(
                         selectedDestination != null,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (isTransferring) "Processing..." else "Confirm Transfer")
+                Text(
+                    if (isTransferring) {
+                        "Processing..."
+                    } else if (isCreditPayment) {
+                        "Confirm Payment"
+                    } else {
+                        "Confirm Transfer"
+                    }
+                )
             }
 
             // Show the result to the user.
@@ -622,4 +689,18 @@ private fun findTransferAccount(accounts: List<Account>, id: String?): Account? 
         }
     }
     return null
+}
+
+// Shared account-type checks keep the UI and the database transaction consistent.
+// The nullable String accepts a missing account_type field from Firestore.
+// trim() removes accidental surrounding spaces; ignoreCase handles capitalization.
+private fun isCashTransferAccount(type: String?): Boolean {
+    val isChecking = type?.trim()?.equals("Checking", ignoreCase = true) == true
+    val isSavings = type?.trim()?.equals("Savings", ignoreCase = true) == true
+    return isChecking || isSavings
+}
+
+// Credit cards can receive payments but are never eligible source accounts.
+private fun isCreditPaymentAccount(type: String?): Boolean {
+    return type?.trim()?.equals("Credit Card", ignoreCase = true) == true
 }

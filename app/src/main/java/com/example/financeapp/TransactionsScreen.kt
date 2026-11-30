@@ -1,3 +1,7 @@
+// TRANSACTIONS SCREEN — read-only transaction history.
+// Reads both transactions and account metadata because transaction documents
+// contain account_id but do not contain their own currency field.
+// The selected currency is used only to display estimates at recent rates.
 package com.example.financeapp
 
 import androidx.activity.compose.BackHandler
@@ -57,8 +61,12 @@ private data class TransactionFilterOption(val value: String?, val label: String
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
-
+// The screen receives the signed-in Users document ID, a callback for
+// returning home, and the display currency chosen in Settings.
+fun TransactionsScreen(userId: String, onBackClick: () -> Unit, selectedCurrency: String = "USD") {
+    // Request/reuse rates once for this screen. Pass this object to the
+    // summary, transaction cards and detail dialog. The cards do not contact the API.
+    val display = rememberCurrencyDisplay(selectedCurrency)
     // remember(userId) resets the state when the selected user changes.
     // mutableStateOf tells Compose to update the UI when a value changes.
     var transactions by remember(userId) { mutableStateOf<List<Transaction>>(emptyList()) }
@@ -68,6 +76,8 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
     var transactionError by remember(userId) { mutableStateOf<String?>(null) }
     var accountError by remember(userId) { mutableStateOf<String?>(null) }
 
+    // Filter state: null means no restriction (All accounts/types/dates).
+    // The selected transaction ID controls whether a detail dialog is visible.
     var selectedAccountId by remember(userId) { mutableStateOf<String?>(null) }
     var selectedType by remember(userId) { mutableStateOf<String?>(null) }
     var selectedMonth by remember(userId) { mutableStateOf<String?>(null) }
@@ -83,8 +93,12 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
             transactionError = "No user selected. Please log in again."
             onDispose { }
         } else {
+            // Both collections belong to the same signed-in user. The database
+            // listeners below are independent because either read can fail.
             val userRef = db.collection("Users").document(userId)
             val transactionListener = userRef.collection("transactions")
+                // This callback runs when Firestore first loads or changes records.
+                // A snapshot contains the matching documents; error means the read failed.
                 .addSnapshotListener { snapshot, error ->
                     loadingTransactions = false
                     if (error != null || snapshot == null) {
@@ -93,11 +107,15 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
                         return@addSnapshotListener
                     }
                     // Convert each document into an ordinary Kotlin object.
+                    // Build a fresh list before replacing Compose state. Assigning the
+                    // finished list triggers recomposition, which refreshes the visible UI.
                     val newTransactions = mutableListOf<Transaction>()
                     for (document in snapshot.documents) {
                         val item = Transaction(
                             // Use the actual document ID, which is unique in this collection.
                             id = document.id,
+                            // account_id links to a document in the accounts collection.
+                            // The amount and balance_after may be absent, so keep them nullable.
                             accountId = (document.get("account_id") as? String) ?: "",
                             amount = readTransactionNumber(document.get("amount")),
                             balanceAfter = readTransactionNumber(document.get("balance_after")),
@@ -120,6 +138,8 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
 
             // A transaction has an account_id, but no name or currency field.
             // Read the current account metadata to fill in those display details.
+            // Join account metadata by ID when rendering records. Do not assume
+            // all transactions are USD just because many sample records use USD.
             val accountListener = userRef.collection("accounts")
                 .addSnapshotListener { snapshot, error ->
                     loadingAccounts = false
@@ -137,6 +157,8 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
                     accounts = newAccounts
                     accountError = null
                 }
+            // The cleanup block removes BOTH listeners when the screen closes
+            // or the user changes. This avoids unnecessary reads and stale callbacks.
             onDispose {
                 transactionListener.remove()
                 accountListener.remove()
@@ -146,18 +168,24 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
 
     // Build filter options using actual records, rather than hardcoded categories.
     val accountOptions = mutableListOf(TransactionFilterOption(null, "All accounts"))
+    // A set stores unique values. add returns true only for a new value,
+    // so it is useful for preventing duplicate dropdown options.
     val knownIds = mutableSetOf<String>()
     for (account in accounts) {
         if (knownIds.add(account.id)) {
             accountOptions.add(TransactionFilterOption(account.id, "${account.name} (${account.id})"))
         }
     }
+    // Include an account ID found in transaction history even if its
+    // account document is missing, so it is still possible to filter it.
     for (transaction in transactions) {
         if (knownIds.add(transaction.accountId)) {
             accountOptions.add(TransactionFilterOption(transaction.accountId,
                 if (transaction.accountId.isBlank()) "Unknown account" else transaction.accountId))
         }
     }
+    // Build these options from the real data. If the database introduces
+    // another transaction type or month, no hardcoded list needs updating.
     val typeOptions = mutableListOf(TransactionFilterOption(null, "All types"))
     val monthOptions = mutableListOf(TransactionFilterOption(null, "All dates"))
     val knownTypes = mutableSetOf<String>()
@@ -174,6 +202,9 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
 
     // These are ordinary derived values, not extra mutable state.
     // Recomposition rebuilds the list whenever the selected filters change.
+    // Each transaction must satisfy ALL three selected filters.
+    // The || operator means either no filter is active or the value matches.
+    // The && operator requires every match condition to be true.
     val filteredTransactions = mutableListOf<Transaction>()
     for (transaction in transactions) {
         val matchesAccount = selectedAccountId == null || transaction.accountId == selectedAccountId
@@ -193,10 +224,14 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
         }
     }
     val details = selectedTransaction
+    // Android system Back should close an open detail dialog first.
+    // If no dialog is open, call the parent’s navigation callback.
     BackHandler {
         if (details != null) selectedTransactionId = null else onBackClick()
     }
 
+    // UI SECTION: show the top bar, loading or error state, then the
+    // scrollable filters, summary and matching transaction cards.
     Scaffold(topBar = {
         TopAppBar(title = { Text("Transactions") }, navigationIcon = {
             TextButton(onClick = onBackClick) { Text("Back") }
@@ -221,11 +256,21 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
                 ) {
                     item {
                         Spacer(Modifier.height(4.dp))
+                        // These messages describe exchange-rate availability and the
+                        // meaning of the estimates. Historical transactions are converted
+                        // using recent rates, not transaction-date exchange rates.
+
+                        //Show Status if Currency has appeared
+                        //Text(currencyStatus(display), style = MaterialTheme.typography.bodySmall)
+                        Text("Conversions use recent rates, not rates on the transaction date.", style = MaterialTheme.typography.bodySmall)
                         val warning = accountError
                         if (warning != null) Text(warning, color = MaterialTheme.colorScheme.error)
                         TransactionFilter("Account", accountOptions, selectedAccountId) { selectedAccountId = it }
                         TransactionFilter("Transaction type", typeOptions, selectedType) { selectedType = it }
                         TransactionFilter("Month", monthOptions, selectedMonth) { selectedMonth = it }
+
+                        // Resetting each filter to null restores the complete history.
+                        // Compose automatically rebuilds the filtered list after these updates.
                         TextButton(onClick = {
                             selectedAccountId = null
                             selectedType = null
@@ -233,7 +278,9 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
                         }) { Text("Clear filters") }
                     }
                     item {
-                        TransactionSummary(filteredTransactions, accounts)
+                        // Pass the FILTERED list, not the full history. Summary totals
+                        // should match the transaction rows currently visible to the user.
+                        TransactionSummary(filteredTransactions, accounts, display)
                     }
                     item {
                         Text("Transaction History (${filteredTransactions.size})", style = MaterialTheme.typography.titleLarge)
@@ -243,8 +290,10 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
                     } else {
                         // The key identifies each row even if the list changes.
                         items(filteredTransactions, key = { it.id }) { transaction ->
+                            // Resolve the account ID into a name and currency before displaying
+                            // this card. If the lookup fails, account is null and conversion is skipped.
                             val account = findTransactionAccount(accounts, transaction.accountId)
-                            TransactionCard(transaction, account) { selectedTransactionId = transaction.id }
+                            TransactionCard(transaction, account, display) { selectedTransactionId = transaction.id }
                         }
                     }
                     item { Spacer(Modifier.height(16.dp)) }
@@ -252,14 +301,18 @@ fun TransactionsScreen(userId: String, onBackClick: () -> Unit) {
             }
         }
     }
+    // The dialog exists only while a valid selected record is available.
+    // Closing it clears the selected ID so Compose removes it from the UI.
     if (details != null) {
         val account = findTransactionAccount(accounts, details.accountId)
-        TransactionDetails(details, account) { selectedTransactionId = null }
+        TransactionDetails(details, account, display) { selectedTransactionId = null }
     }
 }
 
 // Firestore numbers can be integers or doubles. A safe cast accepts either.
 // Missing, nonnumeric or non-finite values are not silently turned into zero.
+// HELPER FUNCTIONS: private means these helpers are used only in this file.
+// A safe cast as? returns null instead of throwing on an unexpected type.
 private fun readTransactionNumber(value: Any?): Double? {
     val number = value as? Number ?: return null
     val result = number.toDouble()
@@ -267,12 +320,16 @@ private fun readTransactionNumber(value: Any?): Double? {
     return result
 }
 
+// Extract a month label from the stored date without requiring a new
+// database field. Unknown dates remain filterable under a fallback label.
 private fun transactionMonth(date: String): String {
     // The confirmed date format is YYYY-MM-DD. Extract YYYY-MM for the filter.
     if (date.length == 10 && date[4] == '-' && date[7] == '-') return date.substring(0, 7)
     return "Unknown month"
 }
 
+// Linear search: examine each account until the document ID matches.
+// This is similar to a Java enhanced for-loop; null means no match.
 private fun findTransactionAccount(accounts: List<TransactionAccountInfo>, id: String): TransactionAccountInfo? {
     for (account in accounts) {
         if (account.id == id) return account
@@ -292,6 +349,8 @@ private fun knownCurrency(code: String?): String? {
     }
 }
 
+// Format the ORIGINAL transaction amount. Unknown currencies are
+// explicitly labeled instead of attaching a misleading dollar symbol.
 private fun transactionMoney(amount: BigDecimal?, currencyCode: String?): String {
     if (amount == null) return "Unavailable"
     val code = knownCurrency(currencyCode)
@@ -308,12 +367,17 @@ private fun transactionMoney(amount: BigDecimal?, currencyCode: String?): String
     return formatter.format(amount) + " " + code
 }
 
+// Use BigDecimal for decimal addition and conversion. Missing or
+// non-finite numbers stay null rather than becoming zero.
 private fun transactionDecimal(amount: Double?): BigDecimal? {
     if (amount == null || !amount.isFinite()) return null
     return BigDecimal.valueOf(amount)
 }
 
 @Composable
+// DROPDOWN: this reusable composable takes a list of options and a callback.
+// The callback sends the selected value back to TransactionsScreen,
+// which owns the filter state.
 private fun TransactionFilter(
     title: String,
     options: List<TransactionFilterOption>,
@@ -322,6 +386,8 @@ private fun TransactionFilter(
 ) {
     // Each dropdown has its own local expanded state.
     var expanded by remember { mutableStateOf(false) }
+    // Find the label that corresponds to the current filter value.
+    // The displayed label can be different from the actual stored ID.
     var selectedLabel = selectedValue ?: "All"
     for (option in options) {
         if (option.value == selectedValue) {
@@ -337,6 +403,8 @@ private fun TransactionFilter(
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             for (option in options) {
                 DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                    // Tell the parent which option was selected, then close the menu.
+                    // The parent state change causes the filtered history to redraw.
                     onSelection(option.value)
                     expanded = false
                 })
@@ -352,17 +420,26 @@ private data class TransactionTotals(
 )
 
 @Composable
-private fun TransactionSummary(transactions: List<Transaction>, accounts: List<TransactionAccountInfo>) {
+// SUMMARY: group incoming and outgoing amounts by original currency.
+// Positive/negative signs represent recorded activity, not necessarily
+// true income or expenses (transfers and repayments may be included).
+private fun TransactionSummary(transactions: List<Transaction>, accounts: List<TransactionAccountInfo>, display: CurrencyDisplay) {
+    // Map key = ISO currency code; map value = running incoming/outgoing totals.
+    // The excluded counter reports records that cannot be safely summarized.
     val totals = mutableMapOf<String, TransactionTotals>()
     var excluded = 0
     for (transaction in transactions) {
         val account = findTransactionAccount(accounts, transaction.accountId)
         val currency = knownCurrency(account?.currency)
         val amount = transactionDecimal(transaction.amount)
+        // Skip records without reliable numeric amounts or account currency.
+        // They remain in the history but must not distort the summary.
         if (currency == null || amount == null) {
             excluded += 1
             continue
         }
+        // Create a new bucket only the first time we encounter a currency.
+        // Later records in that currency reuse the same running totals.
         var total = totals[currency]
         if (total == null) {
             total = TransactionTotals()
@@ -370,6 +447,8 @@ private fun TransactionSummary(transactions: List<Transaction>, accounts: List<T
         }
         // Use decimal arithmetic when adding monetary values.
         if (amount.signum() > 0) total.incoming = total.incoming.add(amount)
+        // Outgoing amounts are presented as positive magnitudes. abs()
+        // removes the negative sign without modifying the transaction itself.
         if (amount.signum() < 0) total.outgoing = total.outgoing.add(amount.abs())
     }
     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
@@ -382,6 +461,14 @@ private fun TransactionSummary(transactions: List<Transaction>, accounts: List<T
                 Text(currency, fontWeight = FontWeight.Bold)
                 Text("Incoming: ${transactionMoney(total.incoming, currency)}")
                 Text("Outgoing: ${transactionMoney(total.outgoing, currency)}")
+                // Convert each currency bucket separately. This preserves the original
+                // totals and avoids summing different currency denominations directly.
+                val incomingEstimate = display.estimate(total.incoming, currency)
+                val outgoingEstimate = display.estimate(total.outgoing, currency)
+                if (incomingEstimate != null && outgoingEstimate != null) {
+                    Text("Incoming: $incomingEstimate")
+                    Text("Outgoing: $outgoingEstimate")
+                }
             }
             if (excluded > 0) Text("$excluded record(s) excluded from totals: missing amount or currency.")
             Text("Recorded positive and negative amounts, including transfers. Not an income or spending report.", style = MaterialTheme.typography.bodySmall)
@@ -390,9 +477,13 @@ private fun TransactionSummary(transactions: List<Transaction>, accounts: List<T
 }
 
 @Composable
-private fun TransactionCard(transaction: Transaction, account: TransactionAccountInfo?, onClick: () -> Unit) {
+// TRANSACTION CARD: shows the description, signed original amount,
+// category, type, linked account, and date. onClick opens the details.
+private fun TransactionCard(transaction: Transaction, account: TransactionAccountInfo?, display: CurrencyDisplay, onClick: () -> Unit) {
     val amount = transactionDecimal(transaction.amount)
     val money = transactionMoney(amount, account?.currency)
+    // Only positive amounts need an added plus sign. The money formatter
+    // already displays the negative sign for withdrawals/purchases.
     val sign = if (amount != null && amount.signum() > 0) "+" else ""
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -400,6 +491,10 @@ private fun TransactionCard(transaction: Transaction, account: TransactionAccoun
                 Text(transaction.description, modifier = Modifier.weight(1f).padding(end = 12.dp), fontWeight = FontWeight.Bold)
                 Text(sign + money, fontWeight = FontWeight.Bold)
             }
+            // Append an estimate underneath the original amount only when a
+            // valid rate exists and the source differs from the chosen currency.
+            val estimate = display.estimate(amount, account?.currency)
+            if (estimate != null) Text(estimate, style = MaterialTheme.typography.bodyMedium)
             Text("${transaction.category} • ${transaction.type}", style = MaterialTheme.typography.bodyMedium)
             Text("${account?.name ?: transaction.accountId.ifBlank { "Unknown account" }} • ${transaction.date.ifBlank { "Unknown date" }}", style = MaterialTheme.typography.bodySmall)
             Text("Tap for details", style = MaterialTheme.typography.labelSmall)
@@ -408,7 +503,9 @@ private fun TransactionCard(transaction: Transaction, account: TransactionAccoun
 }
 
 @Composable
-private fun TransactionDetails(transaction: Transaction, account: TransactionAccountInfo?, onClose: () -> Unit) {
+// DETAIL DIALOG: displays the selected record and the reported historical
+// balance after the transaction. It uses the same shared currency rates.
+private fun TransactionDetails(transaction: Transaction, account: TransactionAccountInfo?, display: CurrencyDisplay, onClose: () -> Unit) {
     // AlertDialog displays details without introducing a new activity or route.
     AlertDialog(
         onDismissRequest = onClose,
@@ -417,12 +514,18 @@ private fun TransactionDetails(transaction: Transaction, account: TransactionAcc
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(transaction.description, style = MaterialTheme.typography.titleMedium)
                 Text("Amount: ${transactionMoney(transactionDecimal(transaction.amount), account?.currency)}")
+                val amountEstimate = display.estimate(transactionDecimal(transaction.amount), account?.currency)
+                if (amountEstimate != null) Text("Amount estimate: $amountEstimate")
                 Text("Date: ${transaction.date.ifBlank { "Unknown date" }}")
                 Text("Account: ${account?.name ?: "Unknown account"}")
                 Text("Account ID: ${transaction.accountId}")
                 Text("Category: ${transaction.category}")
                 Text("Type: ${transaction.type}")
                 Text("Reported balance after: ${transactionMoney(transactionDecimal(transaction.balanceAfter), account?.currency)}")
+                // This is an estimate of the recorded balance_after using recent rates,
+                // not the current account balance or an actual historical conversion.
+                val balanceEstimate = display.estimate(transactionDecimal(transaction.balanceAfter), account?.currency)
+                if (balanceEstimate != null) Text("Balance estimate: $balanceEstimate")
                 Text("Transaction ID: ${transaction.id}")
             }
         },

@@ -1,3 +1,7 @@
+// MAIN ACTIVITY — application state, navigation, login and home screen.
+// Currency integration: Settings changes selectedCurrency here.
+// AccountsScreen and TransactionsScreen receive that value as a parameter.
+// Transfers continue to use the original account currency.
 package com.example.financeapp
 
 import android.os.Bundle
@@ -43,6 +47,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // setContent starts the Jetpack Compose UI for this activity.
+        // Instead of XML layouts, composable functions describe the screens.
         setContent {
 
             // Tracks whether Dark Mode is enabled.
@@ -51,6 +57,10 @@ class MainActivity : ComponentActivity() {
             }
 
             // Stores the currency selected by the user.
+            // This is the single source of truth for the display currency.
+            // remember retains the value during recomposition; mutableStateOf makes
+            // Compose update the UI when it changes. It is not saved to Firebase
+            // or persisted across a full activity/process recreation.
             var selectedCurrency by remember {
                 mutableStateOf("USD")
             }
@@ -98,6 +108,11 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(false)
                 }
 
+                // Tracks whether the Budget & Analytics page is open.
+                var isBudgetAnalyticsOpen by remember {
+                    mutableStateOf(false)
+                }
+
                 // Tracks whether the Transfer Money screen is open.
                 var isTransferOpen by remember {
                     mutableStateOf(false)
@@ -105,15 +120,16 @@ class MainActivity : ComponentActivity() {
 
 
 
-                // Tracks whether the Nearby Banks screen is open.
-                var isNearbyBanksOpen by remember {
-                    mutableStateOf(false)
-                }
-
+                // NAVIGATION: these if/else if branches choose exactly one screen.
+                // The login state takes priority; the remaining Boolean flags tell
+                // the activity which screen to display after login.
                 if (!isLoggedIn) {
 
                     // Show the login screen.
                     LoginScreen(
+                        // The login screen calls this callback after authentication and lookup.
+                        // The Users document ID is different from the Firebase Auth UID and the
+                        // login collection document ID; keep them separate for later lookups.
                         onLoginClick = { documentId, displayName, loginDocumentId ->
 
                             currentUserId = documentId
@@ -151,8 +167,12 @@ class MainActivity : ComponentActivity() {
                             isAboutOpen = true
                         },
 
+                        // Settings receives the current currency and a callback to change it.
+                        // When the dropdown changes, the callback updates the state owned here.
                         selectedCurrency = selectedCurrency,
 
+                        // The lambda parameter newCurrency is the choice made inside Settings.
+                        // Updating this state does not exchange funds or alter account records.
                         onCurrencyChange = { newCurrency ->
                             selectedCurrency = newCurrency
                         }
@@ -161,8 +181,11 @@ class MainActivity : ComponentActivity() {
                 } else if (isAccountsOpen) {
 
                     // Display the user's accounts.
+                    // Pass the preference to the screen, which fetches the rates once
+                    // and reuses them for every account card and summary.
                     AccountsScreen(
                         userId = currentUserId ?: "",
+                        selectedCurrency = selectedCurrency,
 
                         onBackClick = {
                             isAccountsOpen = false
@@ -170,15 +193,28 @@ class MainActivity : ComponentActivity() {
                     )
                 } else if (isTransactionsOpen) {
 
+                    // Pass the same preference here so transaction estimates use the same
+                    // target currency. The shared helper can reuse cached rates.
                     TransactionsScreen(
                         userId = currentUserId ?: "",
+                        selectedCurrency = selectedCurrency,
                         onBackClick = {
                             isTransactionsOpen = false
                         }
                     )
+                } else if (isBudgetAnalyticsOpen) {
+
+                    // Open the monthly budget page using the same currency preference.
+                    BudgetAnalyticsScreen(
+                        userId = currentUserId ?: "",
+                        selectedCurrency = selectedCurrency,
+                        onBackClick = { isBudgetAnalyticsOpen = false }
+                    )
                 } else if (isTransferOpen) {
 
                     // Display the Transfer Money screen.
+                    // Do not pass selectedCurrency to the transfer screen.
+                    // A display preference must never change the actual transfer amount.
                     TransferScreen(
                         userId = currentUserId,
                         loginDocumentId = currentLoginDocumentId,
@@ -187,14 +223,7 @@ class MainActivity : ComponentActivity() {
                             isTransferOpen = false
                         }
                     )
-                } else if (isNearbyBanksOpen) {
-
-                    NearbyBanksScreen(
-                        onBack = {
-                            isNearbyBanksOpen = false
-                        }
-                    )
-                } else {
+                }else {
 
                     // Display the Home screen.
                     HomeScreen(
@@ -205,6 +234,8 @@ class MainActivity : ComponentActivity() {
                             // Sign out of Firebase Authentication.
                             FirebaseAuth.getInstance().signOut()
 
+                            // Clear the user identity and navigation state on logout so that
+                            // the next login starts at the home screen with the correct user.
                             currentUserId = null
                             currentLoginDocumentId = null
                             currentUserName = ""
@@ -215,7 +246,7 @@ class MainActivity : ComponentActivity() {
                             isAccountsOpen = false
                             isTransferOpen = false
                             isTransactionsOpen = false
-                            isNearbyBanksOpen = false
+                            isBudgetAnalyticsOpen = false
                         },
 
                         onSettingsClick = {
@@ -233,9 +264,8 @@ class MainActivity : ComponentActivity() {
                         onTransactionsClick = {
                             isTransactionsOpen = true
                         },
-
-                        onNearbyBanksClick = {
-                            isNearbyBanksOpen = true
+                        onBudgetAnalyticsClick = {
+                            isBudgetAnalyticsOpen = true
                         }
                     )
                 }
@@ -251,11 +281,15 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+// LOGIN SCREEN: authenticates with Firebase Auth, then retrieves the
+// linked Users document ID from Firestore. No exchange rates are needed here.
 fun LoginScreen(
     onLoginClick: (String, String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
 
+    // Text fields hold Compose state; typing into them updates the value
+    // that is displayed. These are UI values, not database fields.
     var email by remember {
         mutableStateOf("")
     }
@@ -400,6 +434,8 @@ fun LoginScreen(
                         errorMessage = null
 
                         // Authenticate using Firebase.
+                        // This asynchronous operation authenticates the user first.
+                        // Success and failure listeners run later when Firebase responds.
                         auth.signInWithEmailAndPassword(
                             inputEmail,
                             password
@@ -420,6 +456,8 @@ fun LoginScreen(
                                 } else {
 
                                     // Find the user's login document.
+                                    // Use the verified authentication UID to find the corresponding
+                                    // login document. This links the authenticated person to the app data.
                                     db.collection("login")
                                         .whereEqualTo("auth_uid", uid)
                                         .limit(1)
@@ -521,6 +559,9 @@ fun LoginScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+// HOME SCREEN: buttons invoke callbacks instead of directly changing
+// MainActivity variables. The parent owns navigation, while this
+// composable only displays the menu and reports button clicks.
 fun HomeScreen(
     modifier: Modifier = Modifier,
     userName: String = "",
@@ -529,7 +570,7 @@ fun HomeScreen(
     onAccountsClick: () -> Unit = {},
     onTransferClick: () -> Unit = {},
     onTransactionsClick: () -> Unit = {},
-    onNearbyBanksClick: () -> Unit = {}
+    onBudgetAnalyticsClick: () -> Unit = {}
 ) {
 
 
@@ -627,24 +668,13 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             Button(
-                onClick = {
-                    // TODO: Handle Budget & Analytics
-                },
+                // Report the click to MainActivity, which owns navigation.
+                onClick = onBudgetAnalyticsClick,
 
                 modifier = Modifier.fillMaxWidth()
 
             ) {
                 Text("Budget & Analytics")
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Nearby Banks button.
-            Button(
-                onClick = onNearbyBanksClick,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Nearby Banks & ATMs")
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -661,4 +691,3 @@ fun HomeScreen(
         }
     }
 }
-

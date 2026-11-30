@@ -1,6 +1,7 @@
 
 package com.example.financeapp
 
+
 // Represents a bank account retrieved from Firebase Firestore.
 // Shared by both View Accounts and Transfer Money.
 data class Account(

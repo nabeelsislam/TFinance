@@ -38,7 +38,7 @@ fun AboutScreen(
         ) {
             // Page heading.
             Text(
-                text = "About TFinance",
+                text = "About Greenstack",
                 style = MaterialTheme.typography.headlineMedium
             )
 
@@ -48,7 +48,7 @@ fun AboutScreen(
 
             // Application name.
             Text(
-                text = "TFinance",
+                text = "GreenStack",
                 style = MaterialTheme.typography.headlineSmall
             )
 
@@ -64,7 +64,7 @@ fun AboutScreen(
 
             // Description of the application's purpose.
             Text(
-                text = "TFinance is a personal finance management " +
+                text = "GreenStack is a personal finance management " +
                         "application designed to help users manage " +
                         "their accounts, transactions, and budgets.",
                 modifier = Modifier.padding(vertical = 8.dp)
@@ -72,8 +72,13 @@ fun AboutScreen(
 
             // Development attribution.
             Text(
-                text = "Developed by the TFinance Team",
+                text = "Developed by the MTSU JAVA Team Members:",
                 modifier = Modifier.padding(top = 16.dp)
+            )
+
+            //Members
+            Text(
+                text = "Jorgan Petit, Riley Wells, and Nabeel Islam"
             )
 
             // Navigation callback to return to Settings.
