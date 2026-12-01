@@ -659,14 +659,15 @@ fun TransferScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Button(
-                onClick = {
-                    isExternalTransferOpen = true
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("GreenStack Transfer")
-            }
+            //To be designed later. External transfer with other GreenStack Transfers
+            //Button(
+            //    onClick = {
+            //        isExternalTransferOpen = true
+            //    },
+            //    modifier = Modifier.fillMaxWidth()
+            //) {
+            //    Text("GreenStack Transfer")
+            //}
         }
 
         Spacer(modifier = Modifier.height(24.dp))
